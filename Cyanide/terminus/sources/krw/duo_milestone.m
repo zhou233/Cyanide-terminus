@@ -115,6 +115,7 @@ enum {
     RCASTGuard = 0x1000,
     RCOSReasonGuard = 23,
     RCThreadInMachException = 0x8000,
+    RCThreadIdleOption = 0x80,
     RCArmMachineThreadDisableUserJOP = 0x1,
     RCArmThreadState64NoPtrauth = 0x1,
     RCArmThreadState64IBSignedLR = 0x2,
@@ -6588,6 +6589,73 @@ static BOOL RCSetThreadState(mach_port_t machThread, uint64_t kernelThread,
 }
 
 /*
+ * While the dummy thread's mutex carries the forged owner, any process that
+ * asks for this app's CPU usage walks its threads with the task lock held and
+ * waits on that mutex. The writes that release the mutex load ANE models,
+ * which need the same task lock, so neither side continues, watchdogd waits
+ * behind them and the device restarts after 91 seconds. PerfPowerServices and
+ * powerexceptionsd hit this in every watchdog panic traced on iPhone18,2.
+ *
+ * That walk skips threads with TH_OPT_IDLE_THREAD (thread options bit 7,
+ * tested right before the mutex in every 27.0.1 and 27.2.1 kernel checked).
+ * The dummy is never resumed, so the scheduler never sees the bit; it is set
+ * before the owner store and cleared again before the dummy is terminated.
+ */
+// BEGIN dummy accounting guard (tests/duo-dummy-guard)
+static uint64_t gRCDuoHiddenDummy;
+static uint64_t gRCDuoHiddenDummyOptions;
+
+static BOOL RCDuoHideDummyFromAccounting(uint64_t dummyThread,
+                                         krw_log_block_t logger,
+                                         NSError **error) {
+    const uint64_t address =
+        dummyThread + kKRWDuoRemoteCallOffsetsCurrent.thread_options;
+    uint64_t options = 0, readback = 0;
+    if (!RCReadSessionBegin(error, @"dummy options")) return NO;
+    BOOL read = RCRead64(address, &options, error, @"dummy thread options");
+    if (!RCReadSessionEnd(read ? error : NULL, @"dummy options") || !read)
+        return NO;
+    // Recorded first: a write that reports failure may still have landed.
+    gRCDuoHiddenDummy = dummyThread;
+    gRCDuoHiddenDummyOptions = options & ~(uint64_t)RCThreadIdleOption;
+    if (!RCWrite64(address, options | RCThreadIdleOption, error,
+                   @"dummy TH_OPT_IDLE_THREAD") ||
+        !RCReadSessionBegin(error, @"dummy options readback")) return NO;
+    read = RCRead64(address, &readback, error,
+                    @"dummy thread options readback");
+    if (!RCReadSessionEnd(read ? error : NULL, @"dummy options readback") ||
+        !read) return NO;
+    if (readback != (options | RCThreadIdleOption)) {
+        if (error) *error = RCError(49, [NSString stringWithFormat:
+            @"dummy thread options did not take: got=0x%016llx expected=0x%016llx",
+            readback, options | RCThreadIdleOption]);
+        return NO;
+    }
+    RCLog(logger, @"RC DUO DUMMY hidden_from_accounting=1 options=0x%016llx",
+          readback);
+    return YES;
+}
+
+/* YES when the dummy may be terminated. Drains the write first, so no model
+ * still refers to the thread when it is freed. */
+static BOOL RCDuoUnhideDummy(uint64_t dummyThread, krw_log_block_t logger) {
+    if (!dummyThread || gRCDuoHiddenDummy != dummyThread) return YES;
+    NSError *error = nil;
+    if (!RCWrite64(dummyThread + kKRWDuoRemoteCallOffsetsCurrent.thread_options,
+                   gRCDuoHiddenDummyOptions, &error,
+                   @"dummy thread options restore") ||
+        !RCQuiesceTransport(kRCDuoHelperTransportTimeoutMs, logger, &error,
+                            @"dummy-options-restore")) {
+        RCLog(logger, @"RC DUO DUMMY restore_failed=1 thread_kept=1 error=%@",
+              error.localizedDescription ?: @"unknown");
+        return NO;
+    }
+    gRCDuoHiddenDummy = 0;
+    return YES;
+}
+// END dummy accounting guard
+
+/*
  * exception_deliver() marks the target TH_IN_MACH_EXCEPTION before invoking a
  * state-style handler.  On 24A94425, thread_set_state_allowed() applies the
  * cross-process entitlement policy only while that bit is set.  Clearing it
@@ -6872,6 +6940,7 @@ static BOOL RCSetExceptionPortWithTRODance(
             dummyMutex]);
         goto cleanup;
     }
+    if (!RCDuoHideDummyFromAccounting(dummyThread, logger, error)) goto cleanup;
     RCLog(logger,
         @"RC DUO ARM owner=dedicated-wake-thread thread=0x%016llx ctid=0x%x rpc_thread_separated=1",
         wakeThread, ownerCtid);
@@ -7429,12 +7498,13 @@ cleanup:
             @"owned helper could not be safely released");
         return NO;
     }
+    BOOL dummyRestored = RCDuoUnhideDummy(dummyThread, logger);
     if (attached) krw_duo_detach_worker_io();
     if (MACH_PORT_VALID(targetMach)) {
         thread_terminate(targetMach);
         mach_port_deallocate(mach_task_self(), targetMach);
     }
-    if (MACH_PORT_VALID(dummyMach)) {
+    if (MACH_PORT_VALID(dummyMach) && dummyRestored) {
         thread_terminate(dummyMach);
         mach_port_deallocate(mach_task_self(), dummyMach);
     }
@@ -8074,7 +8144,8 @@ cleanup:
     RCReleaseDefaultExceptionRights(&message);
     if (MACH_PORT_VALID(acquiredTask))
         mach_port_deallocate(mach_task_self(), acquiredTask);
-    if (MACH_PORT_VALID(dummyMach)) {
+    if (MACH_PORT_VALID(dummyMach) &&
+        RCDuoUnhideDummy(dummyThread, logger)) {
         thread_terminate(dummyMach);
         mach_port_deallocate(mach_task_self(), dummyMach);
     }
@@ -11415,7 +11486,8 @@ cleanup:
         mach_port_deallocate(mach_task_self(), selfThreadMach);
     }
     if (MACH_PORT_VALID(dummyThreadMach)) {
-        if (dummyMutexSafe && helperReleaseSafe) {
+        if (dummyMutexSafe && helperReleaseSafe &&
+            RCDuoUnhideDummy(dummyThread, logger)) {
             thread_terminate(dummyThreadMach);
             mach_port_deallocate(mach_task_self(), dummyThreadMach);
         } else {

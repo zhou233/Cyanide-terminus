@@ -11,3 +11,4 @@ Local modifications in Cyanide:
   header cpu-subtype word retargeted from 11 to 10 (the subtype used by the
   device's native H18 models). Everything else is byte-identical.
 - tools/terminus/device_profiles/iphone18,2-24a446.json: derivation evidence.
+- duo_milestone.m: dummy thread hidden from CPU accounting (port of 3d9a9b3)
