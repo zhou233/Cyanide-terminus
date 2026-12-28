@@ -29,6 +29,7 @@ workflows:
       - name: Port 3d9a9b3 onto 0411766 and build
         script: |
           set -x
+          cp scripts/port_adapt.py /tmp/port_adapt.py
           git config user.name zhou233
           git config user.email 2414821661@qq.com
           BASE=0411766450845c9151ed75faa2b8848da8f969a3
@@ -37,9 +38,12 @@ workflows:
           git log --oneline -3 $BASE
           git checkout -b fix/yesterday-no-restart $BASE
           if git cherry-pick 3d9a9b3; then echo CHERRY_PICK_CLEAN; else echo CONFLICTS=$(git diff --name-only --diff-filter=U); git checkout --ours Cyanide/terminus/PROVENANCE.txt; printf '\n- duo_milestone.m: dummy thread hidden from CPU accounting (port of 3d9a9b3)\n' >> Cyanide/terminus/PROVENANCE.txt; git add Cyanide/terminus/PROVENANCE.txt; test -z "$(git diff --name-only --diff-filter=U)"; GIT_EDITOR=true git cherry-pick --continue; echo RESOLVED_PROVENANCE_ONLY; fi
+          git show 3d9a9b3^:Cyanide/terminus/sources/krw/duo_milestone.m > /tmp/upstream.m
+          python3 /tmp/port_adapt.py
+          git add Cyanide/terminus/sources/krw/duo_milestone.m
+          git commit -m "Port RCQuiesceTransport dependency for no-restart fix" || true
           grep -n RCDummyThreadHideFromCpuAccounting Cyanide/terminus/sources/krw/duo_milestone.m | head
-          git show --stat --oneline HEAD
-          git log --oneline -4
+          git log --oneline -5
           git push -f origin fix/yesterday-no-restart || echo PUSH_FAILED_READONLY
           xcodebuild -version
           ./build.sh
