@@ -1,0 +1,53 @@
+name: merge-duo
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/merge-duo.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Patch Duo into 2.0.2 and report
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess
+          def sh(c): return subprocess.run(c,shell=True,text=True,capture_output=True).stdout
+          rep=[]
+          rep.append('HEAD '+sh('git rev-parse HEAD'))
+          rep.append('ancestor 0411766: '+sh('git merge-base --is-ancestor 0411766 HEAD && echo yes || echo no'))
+          rep.append(sh('git diff --stat 0411766..HEAD | tail -5'))
+          for pat in ['settings_run_exploit','duo_session','kHomeToolsAvailable','ios27_tool_available','24A94232','hotd0g']:
+              rep.append('=== '+pat+' ===')
+              rep.append(sh(f"grep -rn '{pat}' Cyanide --include='*.m' --include='*.h' | head -60"))
+          p=pathlib.Path('Cyanide/ios27_availability.m'); s=p.read_text()
+          rep.append('=== availability.m ===\n'+s)
+          if 'duo_24a94232' not in s:
+              helper='''#include <sys/sysctl.h>\nstatic bool duo_24a94232(void){ char b[64]={0}; size_t n=sizeof(b); if(sysctlbyname("kern.osversion",b,&n,NULL,0)!=0) return false; return strcmp(b,"24A94232")==0; }\n'''
+              assert '#include <string.h>' in s or True
+              if '#include <string.h>' not in s: helper='#include <string.h>\n'+helper
+              s=s.replace('bool ios27_tool_available', helper+'bool ios27_tool_available',1)
+              s=re.sub(r'(bool ios27_tool_available\(NSString \*key\) \{\n)', r'\1    if (duo_24a94232()) return true;\n', s, count=1)
+              s=re.sub(r'(bool ios27_tweak_available\(NSString \*key\) \{\n)', r'\1    if (duo_24a94232()) return true;\n', s, count=1)
+              s=re.sub(r'(NSString \*ios27_disabled_reason\(NSString \*key\) \{\n)', r'\1    if (duo_24a94232()) return nil;\n', s, count=1)
+              assert s.count('duo_24a94232()')>=3, s.count('duo_24a94232()')
+              p.write_text(s); rep.append('patched availability')
+          h=pathlib.Path('Cyanide/installer/HomeViewController.m'); t=h.read_text()
+          if 'kHomeToolsAvailable = NO' in t:
+              h.write_text(t.replace('kHomeToolsAvailable = NO','kHomeToolsAvailable = YES',1)); rep.append('patched home tools')
+          for f in pathlib.Path('.').rglob('project.pbxproj'):
+              x=f.read_text(errors='ignore')
+              if '2.0.2' in x: f.write_text(x.replace('2.0.2','2.0.3')); rep.append('bumped '+str(f))
+          pathlib.Path('MERGE_DUO_REPORT.txt').write_text('\n'.join(rep))
+          PY
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git checkout -B merge/duo-into-202
+          git add -A
+          git commit -m "Merge Duo 24A94232 availability into 2.0.2 base" || echo nochange
+          git push -f origin merge/duo-into-202
