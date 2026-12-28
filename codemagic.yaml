@@ -19,3 +19,31 @@ workflows:
           ls -lh build/*.ipa
     artifacts:
       - build/*.ipa
+  yesterday-no-restart:
+    name: Yesterday plus no-restart fix
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Port 3d9a9b3 onto 0411766 and build
+        script: |
+          set -x
+          git config user.name zhou233
+          git config user.email 2414821661@qq.com
+          BASE=0411766450845c9151ed75faa2b8848da8f969a3
+          git fetch --unshallow origin main || git fetch origin main || true
+          git fetch origin $BASE
+          git log --oneline -3 $BASE
+          git grep -n -E 'thread_options|RCReadSessionBegin|kKRWDuoRemoteCallOffsetsCurrent|RCQuiesceTransport|dummy' $BASE -- Cyanide/terminus/sources/krw/duo_milestone.m | head -n 100 || true
+          git checkout -b fix/yesterday-no-restart $BASE
+          if git cherry-pick 3d9a9b3; then echo CHERRY_PICK_CLEAN; else echo CHERRY_PICK_CONFLICT; git status --short; git diff | head -n 600; exit 1; fi
+          git log --oneline -4
+          git push -f origin fix/yesterday-no-restart || echo PUSH_FAILED_READONLY
+          xcodebuild -version
+          ./build.sh
+          ls -lh build/*.ipa
+          for f in build/*.ipa; do cp "$f" "build/Cyanide-yesterday-no-restart.ipa"; done
+          ls -lh build/*.ipa
+    artifacts:
+      - build/*.ipa
