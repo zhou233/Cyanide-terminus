@@ -1,0 +1,36 @@
+name: merge-duo3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/merge-duo3.yml']
+permissions:
+  contents: write
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          rm -rf .github/workflows/merge-duo.yml .github/workflows/merge-duo2.yml
+          python3 - <<'PY'
+          import pathlib, subprocess
+          def sh(c): return subprocess.run(c,shell=True,text=True,capture_output=True).stdout
+          rep=['HEAD '+sh('git rev-parse HEAD'),'ancestor0411766 '+sh('git merge-base --is-ancestor 0411766 HEAD && echo yes || echo no'),sh('git diff --stat 0411766..HEAD | tail -3')]
+          for pat in ['settings_run_exploit','duo_session','kHomeToolsAvailable','24A94232','hotd0g','ios27_applies']:
+              rep.append('=== '+pat+' ===\n'+sh(f"grep -rn '{pat}' Cyanide --include='*.m' --include='*.h' | head -60"))
+          rep.append('=== exploit ctx ===\n'+sh("grep -rn -B5 -A25 'settings_run_exploit' Cyanide --include='*.m' | head -200"))
+          p=pathlib.Path('Cyanide/ios27_availability.m'); s=p.read_text()
+          old='BOOL ios27_applies(void) {\n    return ios27_major() >= 27;\n}'
+          new='BOOL ios27_applies(void) {\n    if ([ios27_build() isEqualToString:@"24A94232"]) return NO; // Duo yesterday kernel-ready build: restore v1 tool/tweak availability on 2.0.2 base\n    return ios27_major() >= 27;\n}'
+          assert old in s; p.write_text(s.replace(old,new,1)); rep.append('patched ios27_applies Duo bypass')
+          h=pathlib.Path('Cyanide/installer/HomeViewController.m'); t=h.read_text()
+          if 'kHomeToolsAvailable = NO' in t: h.write_text(t.replace('kHomeToolsAvailable = NO','kHomeToolsAvailable = YES',1)); rep.append('patched home tools YES')
+          for f in pathlib.Path('.').rglob('project.pbxproj'):
+              x=f.read_text(errors='ignore')
+              if '2.0.2' in x: f.write_text(x.replace('2.0.2','2.0.3')); rep.append('bumped '+str(f))
+          pathlib.Path('MERGE_DUO_REPORT.txt').write_text('\n'.join(rep))
+          PY
+          git config user.name github-actions; git config user.email actions@github.com
+          git checkout -B merge/duo-into-202; git add -A; git commit -m "Merge Duo 24A94232 into 2.0.2: restore kernel tools, keep hotd0g/no-restart"; git push -f origin merge/duo-into-202
