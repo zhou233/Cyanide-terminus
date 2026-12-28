@@ -1,0 +1,37 @@
+name: Port no-restart fix to yesterday
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  port:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Inspect base symbols and cherry-pick
+        run: |
+          set -x
+          git config user.name "zhou233"
+          git config user.email "2414821661@qq.com"
+          echo "=== base 0411766 symbols ==="
+          git grep -n -E "thread_options|RCReadSessionBegin|kKRWDuoRemoteCallOffsetsCurrent|RCQuiesceTransport|RCDummyThread|dummy_thread|power" 0411766 -- Cyanide/terminus/sources/krw/duo_milestone.m | head -n 200 || true
+          echo "=== files in 3d9a9b3 ==="
+          git show --stat --oneline 3d9a9b3
+          git checkout -b fix/yesterday-no-restart 0411766
+          if git cherry-pick 3d9a9b3; then
+            echo CHERRY_PICK_CLEAN
+          else
+            echo CHERRY_PICK_CONFLICT
+            git status --short
+            git diff --name-only --diff-filter=U
+            git diff | head -n 400
+            exit 1
+          fi
+          sed -i "s/pattern: 'main'/pattern: 'fix\\/yesterday-no-restart'/" codemagic.yaml || true
+          grep -A3 triggering codemagic.yaml || true
+          git add codemagic.yaml
+          git commit -m "Codemagic: build yesterday-no-restart branch" || true
+          git push -f origin fix/yesterday-no-restart
+          git log --oneline -5
