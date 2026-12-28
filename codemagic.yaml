@@ -35,9 +35,10 @@ workflows:
           git fetch --unshallow origin main || git fetch origin main || true
           git fetch origin $BASE
           git log --oneline -3 $BASE
-          git grep -n -E 'thread_options|RCReadSessionBegin|kKRWDuoRemoteCallOffsetsCurrent|RCQuiesceTransport|dummy' $BASE -- Cyanide/terminus/sources/krw/duo_milestone.m | head -n 100 || true
           git checkout -b fix/yesterday-no-restart $BASE
-          if git cherry-pick 3d9a9b3; then echo CHERRY_PICK_CLEAN; else echo CHERRY_PICK_CONFLICT; git status --short; git diff | head -n 600; exit 1; fi
+          if git cherry-pick 3d9a9b3; then echo CHERRY_PICK_CLEAN; else echo CONFLICTS=$(git diff --name-only --diff-filter=U); git checkout --ours Cyanide/terminus/PROVENANCE.txt; printf '\n- duo_milestone.m: dummy thread hidden from CPU accounting (port of 3d9a9b3)\n' >> Cyanide/terminus/PROVENANCE.txt; git add Cyanide/terminus/PROVENANCE.txt; test -z "$(git diff --name-only --diff-filter=U)"; GIT_EDITOR=true git cherry-pick --continue; echo RESOLVED_PROVENANCE_ONLY; fi
+          grep -n RCDummyThreadHideFromCpuAccounting Cyanide/terminus/sources/krw/duo_milestone.m | head
+          git show --stat --oneline HEAD
           git log --oneline -4
           git push -f origin fix/yesterday-no-restart || echo PUSH_FAILED_READONLY
           xcodebuild -version
