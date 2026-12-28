@@ -10,24 +10,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Inspect and cherry-pick
+      - name: Port and push branch
         run: |
           set -x
-          git config user.name "zhou233"
-          git config user.email "2414821661@qq.com"
+          cp scripts/port_adapt.py /tmp/port_adapt.py
+          git config user.name zhou233
+          git config user.email 2414821661@qq.com
           BASE=0411766450845c9151ed75faa2b8848da8f969a3
-          git fetch --all || true
-          git fetch origin $BASE || true
-          git cat-file -t $BASE
-          git log --oneline -5 $BASE
-          echo merge-base $(git merge-base $BASE main || echo none)
-          git grep -n -E "thread_options|RCReadSessionBegin|kKRWDuoRemoteCallOffsetsCurrent|RCQuiesceTransport|RCDummyThread|dummy" $BASE -- Cyanide/terminus/sources/krw/duo_milestone.m | head -n 200 || true
-          git show --stat --oneline 3d9a9b3
+          git fetch origin $BASE
           git checkout -b fix/yesterday-no-restart $BASE
-          if git cherry-pick 3d9a9b3; then echo CHERRY_PICK_CLEAN; else echo CHERRY_PICK_CONFLICT; git status --short; git diff --name-only --diff-filter=U; git diff | head -n 500; exit 1; fi
-          ls codemagic.yaml && sed -i "s/pattern: 'main'/pattern: 'fix\\/yesterday-no-restart'/" codemagic.yaml || git show main:codemagic.yaml > codemagic.yaml
-          sed -i "s/pattern: 'main'/pattern: 'fix\\/yesterday-no-restart'/" codemagic.yaml
-          grep -A3 triggering codemagic.yaml
-          git add codemagic.yaml; git commit -m "Codemagic: build yesterday-no-restart branch" || true
-          git push -f origin fix/yesterday-no-restart
+          if git cherry-pick 3d9a9b3; then echo CHERRY_PICK_CLEAN; else git checkout --ours Cyanide/terminus/PROVENANCE.txt; printf '\n- duo_milestone.m: dummy thread hidden from CPU accounting (port of 3d9a9b3)\n' >> Cyanide/terminus/PROVENANCE.txt; git add Cyanide/terminus/PROVENANCE.txt; test -z "$(git diff --name-only --diff-filter=U)"; GIT_EDITOR=true git cherry-pick --continue; echo RESOLVED_PROVENANCE_ONLY; fi
+          git show 3d9a9b3^:Cyanide/terminus/sources/krw/duo_milestone.m > /tmp/upstream.m
+          python3 /tmp/port_adapt.py
+          git add Cyanide/terminus/sources/krw/duo_milestone.m
+          git commit -m "Port RCQuiesceTransport dependency for no-restart fix" || true
           git log --oneline -5
+          git push -f origin fix/yesterday-no-restart
