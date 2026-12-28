@@ -6601,6 +6601,11 @@ static BOOL RCSetThreadState(mach_port_t machThread, uint64_t kernelThread,
  * The dummy is never resumed, so the scheduler never sees the bit; it is set
  * before the owner store and cleared again before the dummy is terminated.
  */
+static const uint32_t kRCDuoHelperTransportTimeoutMs = 45000;
+
+static BOOL RCQuiesceTransport(uint32_t timeoutMs, krw_log_block_t logger,
+                               NSError **error, NSString *phase);
+
 // BEGIN dummy accounting guard (tests/duo-dummy-guard)
 static uint64_t gRCDuoHiddenDummy;
 static uint64_t gRCDuoHiddenDummyOptions;
